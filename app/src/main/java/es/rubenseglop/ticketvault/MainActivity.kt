@@ -1,19 +1,22 @@
 package es.rubenseglop.ticketvault
 
 import android.Manifest
-import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.location.Geocoder
+import android.graphics.BitmapFactory
 import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -28,17 +32,34 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+
+private const val GITHUB_RELEASES_API = "https://api.github.com/repos/rubenseglop/TicketVault/releases/latest"
+private const val CURRENT_VERSION = "1.1.0"
 
 data class Ticket(
     val id: String,
@@ -47,7 +68,9 @@ data class Ticket(
     val imagePath: String,
     val latitude: Double?,
     val longitude: Double?,
-    val place: String
+    val place: String,
+    val amount: String = "",
+    val notes: String = ""
 )
 
 class TicketStore(private val context: Context) {
@@ -60,25 +83,41 @@ class TicketStore(private val context: Context) {
         if (!index.exists()) return emptyList()
         return try {
             val array = JSONArray(index.readText())
-            (0 until array.length()).map { i ->
+            (0 until array.length()).mapNotNull { i ->
                 val o = array.getJSONObject(i)
-                Ticket(o.getString("id"), o.optString("merchant", ""), o.getLong("createdAt"),
-                    o.getString("imagePath"),
-                    if (o.isNull("latitude")) null else o.getDouble("latitude"),
-                    if (o.isNull("longitude")) null else o.getDouble("longitude"),
-                    o.optString("place", ""))
-            }.sortedByDescending { it.createdAt }
+                Ticket(
+                    o.getString("id"), o.optString("merchant", ""), o.getLong("createdAt"),
+                    o.optString("imagePath", imageFile(o.getString("id")).absolutePath),
+                    if (o.isNull("latitude")) null else o.optDouble("latitude"),
+                    if (o.isNull("longitude")) null else o.optDouble("longitude"),
+                    o.optString("place", ""), o.optString("amount", ""), o.optString("notes", "")
+                )
+            }.filter { File(it.imagePath).exists() }.sortedByDescending { it.createdAt }
         } catch (_: Exception) { emptyList() }
     }
 
     fun save(ticket: Ticket) {
-        val updated = (all().filterNot { it.id == ticket.id } + ticket)
+        val updated = (all().filterNot { it.id == ticket.id } + ticket).sortedByDescending { it.createdAt }
         val array = JSONArray()
         updated.forEach { t ->
             array.put(JSONObject().put("id", t.id).put("merchant", t.merchant)
                 .put("createdAt", t.createdAt).put("imagePath", t.imagePath)
                 .put("latitude", t.latitude ?: JSONObject.NULL)
-                .put("longitude", t.longitude ?: JSONObject.NULL).put("place", t.place))
+                .put("longitude", t.longitude ?: JSONObject.NULL).put("place", t.place)
+                .put("amount", t.amount).put("notes", t.notes))
+        }
+        index.writeText(array.toString())
+    }
+
+    fun delete(ticket: Ticket) {
+        File(ticket.imagePath).delete()
+        val array = JSONArray()
+        all().filterNot { it.id == ticket.id }.forEach { t ->
+            array.put(JSONObject().put("id", t.id).put("merchant", t.merchant)
+                .put("createdAt", t.createdAt).put("imagePath", t.imagePath)
+                .put("latitude", t.latitude ?: JSONObject.NULL)
+                .put("longitude", t.longitude ?: JSONObject.NULL).put("place", t.place)
+                .put("amount", t.amount).put("notes", t.notes))
         }
         index.writeText(array.toString())
     }
@@ -87,22 +126,63 @@ class TicketStore(private val context: Context) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { TicketVaultApp() }
+        setContent { TicketVaultApp(onCheckUpdates = { callback -> checkLatestRelease(callback) }) }
+    }
+
+    private fun checkLatestRelease(callback: (String?, String?) -> Unit) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val connection = (URL(GITHUB_RELEASES_API).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10000
+                        readTimeout = 10000
+                        setRequestProperty("Accept", "application/vnd.github+json")
+                        setRequestProperty("User-Agent", "TicketVault-Android")
+                    }
+                    val body = connection.inputStream.bufferedReader().use { it.readText() }
+                    connection.disconnect()
+                    val json = JSONObject(body)
+                    val tag = json.optString("tag_name")
+                    val assets = json.optJSONArray("assets") ?: JSONArray()
+                    var apkUrl: String? = null
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.getJSONObject(i)
+                        if (asset.optString("name").endsWith(".apk", true)) {
+                            apkUrl = asset.optString("browser_download_url")
+                            break
+                        }
+                    }
+                    Pair(tag, apkUrl)
+                } catch (_: Exception) { null }
+            }
+            if (result == null) callback(null, null)
+            else callback(result.first, result.second)
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TicketVaultApp() {
+fun TicketVaultApp(onCheckUpdates: ((String?, String?) -> Unit) -> Unit) {
     val context = LocalContext.current
     val store = remember { TicketStore(context) }
     var tickets by remember { mutableStateOf(store.all()) }
     var search by remember { mutableStateOf("") }
     var pendingFile by remember { mutableStateOf<File?>(null) }
+    var captureTime by remember { mutableLongStateOf(0L) }
     var merchant by remember { mutableStateOf("") }
+    var amount by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
     var pendingLocation by remember { mutableStateOf<Location?>(null) }
     var showSaveDialog by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Ticket?>(null) }
+    var imageToView by remember { mutableStateOf<Ticket?>(null) }
+    var deleteTarget by remember { mutableStateOf<Ticket?>(null) }
+    var editing by remember { mutableStateOf<Ticket?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
+    var updateInfo by remember { mutableStateOf<String?>(null) }
+    var updateUrl by remember { mutableStateOf<String?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
 
     fun captureLocation(): Location? {
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -110,8 +190,7 @@ fun TicketVaultApp() {
         if (!fine && !coarse) return null
         return try {
             val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-            val providers = lm.getProviders(true)
-            providers.mapNotNull { provider ->
+            lm.getProviders(true).mapNotNull { provider ->
                 try { lm.getLastKnownLocation(provider) } catch (_: SecurityException) { null }
             }.maxByOrNull { it.time }
         } catch (_: Exception) { null }
@@ -122,6 +201,8 @@ fun TicketVaultApp() {
         if (success && pendingFile?.exists() == true && pendingFile!!.length() > 0) {
             pendingLocation = captureLocation()
             merchant = ""
+            amount = ""
+            notes = ""
             showSaveDialog = true
         } else {
             pendingFile?.delete()
@@ -130,7 +211,8 @@ fun TicketVaultApp() {
     }
 
     fun startCapture() {
-        val id = "ticket_${System.currentTimeMillis()}"
+        captureTime = System.currentTimeMillis()
+        val id = "ticket_${captureTime}"
         val file = store.imageFile(id)
         pendingFile = file
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -141,23 +223,63 @@ fun TicketVaultApp() {
         val file = File(ticket.imagePath)
         if (!file.exists()) { status = "No se encuentra la imagen."; return }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-            type = "image/jpeg"
-            putExtra(android.content.Intent.EXTRA_STREAM, uri)
-            putExtra(android.content.Intent.EXTRA_SUBJECT, "Ticket - ${ticket.merchant}")
-            putExtra(android.content.Intent.EXTRA_TEXT, "${ticket.merchant}\n${DateFormat.getDateTimeInstance().format(Date(ticket.createdAt))}\n" +
-                if (ticket.latitude != null) "Ubicación: ${ticket.latitude}, ${ticket.longitude}" else "Ubicación no disponible")
-            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val details = buildString {
+            append(ticket.merchant.ifBlank { "Ticket" })
+            append("\n").append(DateFormat.getDateTimeInstance().format(Date(ticket.createdAt)))
+            if (ticket.amount.isNotBlank()) append("\nImporte: ").append(ticket.amount)
+            if (ticket.notes.isNotBlank()) append("\nNotas: ").append(ticket.notes)
+            if (ticket.latitude != null) append("\nGPS: ").append(ticket.latitude).append(", ").append(ticket.longitude)
         }
-        context.startActivity(android.content.Intent.createChooser(intent, "Compartir ticket"))
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/jpeg"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "Ticket - ${ticket.merchant}")
+            putExtra(Intent.EXTRA_TEXT, details)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Compartir ticket"))
     }
 
-    MaterialTheme(colorScheme = lightColorScheme(primary = androidx.compose.ui.graphics.Color(0xFF245B50), secondary = androidx.compose.ui.graphics.Color(0xFFD49A43))) {
+    fun openInstaller(url: String) {
+        try {
+            val uri = Uri.parse(url)
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) { status = "No se ha podido abrir el instalador." }
+    }
+
+    MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF245B50), secondary = Color(0xFFD49A43))) {
         Scaffold(
             topBar = {
                 CenterAlignedTopAppBar(
                     title = { Text("TicketVault", fontWeight = FontWeight.Bold) },
-                    navigationIcon = { Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.padding(start = 16.dp)) }
+                    navigationIcon = { Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.padding(start = 16.dp)) },
+                    actions = {
+                        TextButton(onClick = {
+                            checkingUpdate = true
+                            onCheckUpdates { tag, url ->
+                                checkingUpdate = false
+                                if (tag == null) updateInfo = "No se ha podido consultar GitHub. Comprueba tu conexión."
+                                else {
+                                    val latest = tag.removePrefix("v")
+                                    val newer = latest.split(".").mapNotNull { it.toIntOrNull() }
+                                    val current = CURRENT_VERSION.split(".").mapNotNull { it.toIntOrNull() }
+                                    val isNewer = (0..2).any { i ->
+                                        val a = newer.getOrElse(i) { 0 }; val b = current.getOrElse(i) { 0 }
+                                        if (a != b) a > b else false
+                                    } || (newer == current).not() && newer.joinToString(".") != current.joinToString(".") &&
+                                        newer.zip(current).all { it.first == it.second }
+                                    if (isNewer && !url.isNullOrBlank()) {
+                                        updateInfo = "Nueva versión disponible: $tag"
+                                        updateUrl = url
+                                    } else updateInfo = "Tienes la versión $CURRENT_VERSION. No hay actualizaciones."
+                                }
+                            }
+                        }, enabled = !checkingUpdate) { Text(if (checkingUpdate) "…" else "Actualizar") }
+                    }
                 )
             },
             floatingActionButton = {
@@ -171,33 +293,43 @@ fun TicketVaultApp() {
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
                 Text("Tus tickets, guardados en privado", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("Las fotos se almacenan dentro de TicketVault. No aparecen en Galería ni en Google Fotos.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(16.dp))
+                Text("Las fotos se guardan dentro de TicketVault, no aparecen en Galería ni en Google Fotos.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(14.dp))
                 OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Buscar por establecimiento…") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
-                Spacer(Modifier.height(12.dp))
-                val filtered = tickets.filter { it.merchant.contains(search, true) || it.place.contains(search, true) }
+                    placeholder = { Text("Buscar comercio, importe o notas…") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
+                Spacer(Modifier.height(10.dp))
+                val filtered = tickets.filter {
+                    it.merchant.contains(search, true) || it.place.contains(search, true) ||
+                        it.amount.contains(search, true) || it.notes.contains(search, true) ||
+                        DateFormat.getDateInstance().format(Date(it.createdAt)).contains(search, true)
+                }
                 if (filtered.isEmpty()) {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.ReceiptLong, null, modifier = Modifier.size(52.dp), tint = MaterialTheme.colorScheme.outline)
                             Spacer(Modifier.height(8.dp))
                             Text(if (tickets.isEmpty()) "Todavía no tienes tickets" else "No hay resultados")
-                            Text("Pulsa «Fotografiar ticket» para empezar.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Fotografía un ticket para crear tu archivo privado.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 } else {
-                    LazyColumn(contentPadding = PaddingValues(bottom = 100.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyColumn(contentPadding = PaddingValues(bottom = 100.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         items(filtered, key = { it.id }) { ticket ->
-                            Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().clickable { selected = ticket }) {
+                                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    val thumb = remember(ticket.imagePath) { BitmapFactory.decodeFile(ticket.imagePath) }
+                                    if (thumb != null) Image(thumb.asImageBitmap(), null, Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
+                                    else Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) { Icon(Icons.Default.ReceiptLong, null) }
+                                    Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(ticket.merchant.ifBlank { "Ticket sin identificar" }, fontWeight = FontWeight.Bold)
                                         Text(DateFormat.getDateTimeInstance().format(Date(ticket.createdAt)), style = MaterialTheme.typography.bodySmall)
-                                        Text(if (ticket.latitude != null) "GPS: %.5f, %.5f".format(Locale.US, ticket.latitude, ticket.longitude) else "Sin ubicación GPS",
+                                        if (ticket.amount.isNotBlank()) Text(ticket.amount, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                                        Text(if (ticket.latitude != null) "Ubicación GPS guardada" else "Sin ubicación GPS",
                                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     IconButton(onClick = { share(ticket) }) { Icon(Icons.Default.Share, contentDescription = "Compartir") }
+                                    IconButton(onClick = { deleteTarget = ticket }) { Icon(Icons.Default.Delete, contentDescription = "Eliminar") }
                                 }
                             }
                         }
@@ -210,13 +342,18 @@ fun TicketVaultApp() {
 
     if (showSaveDialog) {
         AlertDialog(
-            onDismissRequest = { showSaveDialog = false },
+            onDismissRequest = { },
             title = { Text("Guardar ticket") },
             text = {
                 Column {
                     OutlinedTextField(value = merchant, onValueChange = { merchant = it }, label = { Text("Establecimiento") }, placeholder = { Text("Ej. Carrefour, Burger King…") }, singleLine = true)
                     Spacer(Modifier.height(8.dp))
-                    Text(if (pendingLocation != null) "Ubicación GPS guardada" else "No se ha obtenido ubicación GPS (puedes guardar igualmente).", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(value = amount, onValueChange = { amount = it }, label = { Text("Importe (opcional)") }, placeholder = { Text("Ej. 23,50 €") }, singleLine = true)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notas (opcional)") }, minLines = 2)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Fecha y hora de captura: ${DateFormat.getDateTimeInstance().format(Date(captureTime))}", style = MaterialTheme.typography.bodySmall)
+                    Text(if (pendingLocation != null) "Coordenadas GPS guardadas" else "Ubicación GPS no disponible. Puedes guardar igualmente.", style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = {
@@ -224,8 +361,8 @@ fun TicketVaultApp() {
                     val file = pendingFile
                     if (file != null) {
                         val loc = pendingLocation
-                        store.save(Ticket(file.nameWithoutExtension, merchant.trim(), System.currentTimeMillis(), file.absolutePath,
-                            loc?.latitude, loc?.longitude, ""))
+                        store.save(Ticket(file.nameWithoutExtension, merchant.trim(), captureTime, file.absolutePath,
+                            loc?.latitude, loc?.longitude, "", amount.trim(), notes.trim()))
                         tickets = store.all()
                     }
                     showSaveDialog = false
@@ -237,7 +374,119 @@ fun TicketVaultApp() {
                     pendingFile?.delete()
                     pendingFile = null
                     showSaveDialog = false
-                }) { Text("Descartar") }
+                }) { Text("Descartar foto") }
+            }
+        )
+    }
+
+    selected?.let { ticket ->
+        AlertDialog(
+            onDismissRequest = { selected = null },
+            title = { Text(ticket.merchant.ifBlank { "Detalle del ticket" }) },
+            text = {
+                Column(Modifier.fillMaxWidth()) {
+                    val bitmap = remember(ticket.imagePath) { BitmapFactory.decodeFile(ticket.imagePath) }
+                    if (bitmap != null) Image(bitmap.asImageBitmap(), "Vista previa del ticket",
+                        Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(10.dp)).clickable { imageToView = ticket },
+                        contentScale = ContentScale.Fit)
+                    Text("Toca la imagen para ampliarla", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(8.dp))
+                    Text(DateFormat.getDateTimeInstance().format(Date(ticket.createdAt)))
+                    if (ticket.amount.isNotBlank()) Text("Importe: ${ticket.amount}")
+                    if (ticket.notes.isNotBlank()) Text("Notas: ${ticket.notes}")
+                    if (ticket.latitude != null) Text("GPS: %.6f, %.6f".format(Locale.US, ticket.latitude, ticket.longitude))
+                }
+            },
+            confirmButton = { TextButton(onClick = { imageToView = ticket }) { Text("Ver y ampliar") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { editing = ticket; selected = null }) { Icon(Icons.Default.Edit, null); Text("Editar") }
+                    TextButton(onClick = { share(ticket) }) { Text("Compartir") }
+                    TextButton(onClick = { selected = null }) { Text("Cerrar") }
+                }
+            }
+        )
+    }
+
+    editing?.let { ticket ->
+        var editMerchant by remember(ticket.id) { mutableStateOf(ticket.merchant) }
+        var editAmount by remember(ticket.id) { mutableStateOf(ticket.amount) }
+        var editNotes by remember(ticket.id) { mutableStateOf(ticket.notes) }
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("Editar ticket") },
+            text = {
+                Column {
+                    OutlinedTextField(editMerchant, { editMerchant = it }, label = { Text("Establecimiento") }, singleLine = true)
+                    OutlinedTextField(editAmount, { editAmount = it }, label = { Text("Importe") }, singleLine = true)
+                    OutlinedTextField(editNotes, { editNotes = it }, label = { Text("Notas") }, minLines = 2)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.save(ticket.copy(merchant = editMerchant.trim(), amount = editAmount.trim(), notes = editNotes.trim()))
+                    tickets = store.all()
+                    editing = null
+                }) { Text("Guardar cambios") }
+            },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancelar") } }
+        )
+    }
+
+    deleteTarget?.let { ticket ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Eliminar ticket") },
+            text = { Text("Se eliminarán definitivamente la fotografía y sus datos. Esta acción no se puede deshacer.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.delete(ticket)
+                    tickets = store.all()
+                    if (selected?.id == ticket.id) selected = null
+                    deleteTarget = null
+                }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Eliminar definitivamente") }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancelar") } }
+        )
+    }
+
+    imageToView?.let { ticket ->
+        val bitmap = remember(ticket.imagePath) { BitmapFactory.decodeFile(ticket.imagePath) }
+        var scale by remember(ticket.id) { mutableFloatStateOf(1f) }
+        var offsetX by remember(ticket.id) { mutableFloatStateOf(0f) }
+        var offsetY by remember(ticket.id) { mutableFloatStateOf(0f) }
+        Dialog(onDismissRequest = { imageToView = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Box(Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.Center) {
+                if (bitmap != null) {
+                    Image(bitmap.asImageBitmap(), "Fotografía ampliable del ticket",
+                        Modifier.fillMaxSize().pointerInput(ticket.id) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                scale = (scale * zoom).coerceIn(1f, 6f)
+                                offsetX += pan.x
+                                offsetY += pan.y
+                            }
+                        }.graphicsLayer(scaleX = scale, scaleY = scale, translationX = offsetX, translationY = offsetY),
+                        contentScale = ContentScale.Fit)
+                }
+                TextButton(onClick = { imageToView = null }, modifier = Modifier.align(Alignment.TopEnd)) { Text("Cerrar", color = Color.White) }
+                Text("Pellizca para ampliar · arrastra para moverte", modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp), color = Color.White)
+            }
+        }
+    }
+
+    updateInfo?.let { message ->
+        AlertDialog(
+            onDismissRequest = { updateInfo = null; updateUrl = null },
+            title = { Text("Actualizaciones") },
+            text = { Text(message) },
+            confirmButton = {
+                if (updateUrl != null) TextButton(onClick = {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateUrl))
+                    context.startActivity(intent)
+                    updateInfo = null
+                    updateUrl = null
+                }) { Text("Abrir descarga") }
+                else TextButton(onClick = { updateInfo = null }) { Text("Aceptar") }
             }
         )
     }
