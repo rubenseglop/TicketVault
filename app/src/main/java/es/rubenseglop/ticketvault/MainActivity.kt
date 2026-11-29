@@ -9,6 +9,7 @@ import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -54,6 +55,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.io.FileOutputStream
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -126,7 +128,54 @@ class TicketStore(private val context: Context) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { TicketVaultApp(onCheckUpdates = { callback -> checkLatestRelease(callback) }) }
+        setContent {
+            TicketVaultApp(
+                onCheckUpdates = { callback -> checkLatestRelease(callback) },
+                onInstallUpdate = { url, callback -> downloadAndInstall(url, callback) }
+            )
+        }
+    }
+
+    private fun downloadAndInstall(apkUrl: String, callback: (String) -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            callback("Android necesita que autorices a TicketVault a instalar actualizaciones. Activa «Permitir desde esta fuente» y vuelve a pulsar Actualizar.")
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + packageName)))
+            return
+        }
+        lifecycleScope.launch {
+            callback("Descargando actualización…")
+            val apk = withContext(Dispatchers.IO) {
+                try {
+                    val folder = File(cacheDir, "updates").apply { mkdirs() }
+                    val file = File(folder, "TicketVault-update.apk")
+                    val connection = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "TicketVault-Android")
+                    }
+                    connection.inputStream.use { input -> FileOutputStream(file).use { output -> input.copyTo(output) } }
+                    connection.disconnect()
+                    if (file.length() < 100_000) throw IllegalStateException("El APK descargado parece incompleto")
+                    file
+                } catch (_: Exception) { null }
+            }
+            if (apk == null) {
+                callback("No se pudo descargar la actualización. Comprueba tu conexión e inténtalo de nuevo.")
+            } else {
+                try {
+                    val uri = FileProvider.getUriForFile(this@MainActivity, packageName + ".fileprovider", apk)
+                    val install = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(install)
+                    callback("Descarga terminada. Confirma la instalación en Android.")
+                } catch (_: Exception) {
+                    callback("No se pudo abrir el instalador de Android.")
+                }
+            }
+        }
     }
 
     private fun checkLatestRelease(callback: (String?, String?) -> Unit) {
@@ -163,7 +212,10 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TicketVaultApp(onCheckUpdates: ((String?, String?) -> Unit) -> Unit) {
+fun TicketVaultApp(
+    onCheckUpdates: ((String?, String?) -> Unit) -> Unit,
+    onInstallUpdate: (String, (String) -> Unit) -> Unit
+) {
     val context = LocalContext.current
     val store = remember { TicketStore(context) }
     var tickets by remember { mutableStateOf(store.all()) }
@@ -196,7 +248,7 @@ fun TicketVaultApp(onCheckUpdates: ((String?, String?) -> Unit) -> Unit) {
         } catch (_: Exception) { null }
     }
 
-    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { startCapture() }
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         if (success && pendingFile?.exists() == true && pendingFile!!.length() > 0) {
             pendingLocation = captureLocation()
@@ -267,11 +319,9 @@ fun TicketVaultApp(onCheckUpdates: ((String?, String?) -> Unit) -> Unit) {
                                     val latest = tag.removePrefix("v")
                                     val newer = latest.split(".").mapNotNull { it.toIntOrNull() }
                                     val current = CURRENT_VERSION.split(".").mapNotNull { it.toIntOrNull() }
-                                    val isNewer = (0..2).any { i ->
-                                        val a = newer.getOrElse(i) { 0 }; val b = current.getOrElse(i) { 0 }
-                                        if (a != b) a > b else false
-                                    } || (newer == current).not() && newer.joinToString(".") != current.joinToString(".") &&
-                                        newer.zip(current).all { it.first == it.second }
+                                    val isNewer = (0 until maxOf(newer.size, current.size)).asSequence()
+                                        .map { i -> newer.getOrElse(i) { 0 }.compareTo(current.getOrElse(i) { 0 }) }
+                                        .firstOrNull { it != 0 }?.let { it > 0 } ?: false
                                     if (isNewer && !url.isNullOrBlank()) {
                                         updateInfo = "Nueva versión disponible: $tag"
                                         updateUrl = url
@@ -284,10 +334,10 @@ fun TicketVaultApp(onCheckUpdates: ((String?, String?) -> Unit) -> Unit) {
             },
             floatingActionButton = {
                 ExtendedFloatingActionButton(onClick = {
-                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                         locationPermission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
-                    }
-                    startCapture()
+                    } else startCapture()
                 }, icon = { Icon(Icons.Default.AddAPhoto, contentDescription = null) }, text = { Text("Fotografiar ticket") })
             }
         ) { padding ->
@@ -481,10 +531,11 @@ fun TicketVaultApp(onCheckUpdates: ((String?, String?) -> Unit) -> Unit) {
             text = { Text(message) },
             confirmButton = {
                 if (updateUrl != null) TextButton(onClick = {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateUrl))
-                    context.startActivity(intent)
-                    updateInfo = null
-                    updateUrl = null
+                    onInstallUpdate(updateUrl!!) { message ->
+                        status = message
+                        updateInfo = null
+                        updateUrl = null
+                    }
                 }) { Text("Abrir descarga") }
                 else TextButton(onClick = { updateInfo = null }) { Text("Aceptar") }
             }
