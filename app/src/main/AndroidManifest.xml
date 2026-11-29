@@ -8,6 +8,8 @@
     <application
         android:allowBackup="false"
         android:label="TicketVault"
+        android:icon="@drawable/ic_ticketvault"
+        android:roundIcon="@drawable/ic_ticketvault"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
