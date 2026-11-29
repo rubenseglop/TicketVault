@@ -344,7 +344,7 @@ fun TicketVaultApp(
                     title = { Text("TicketVault", fontWeight = FontWeight.Bold) },
                     navigationIcon = { Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.padding(start = 16.dp)) },
                     actions = {
-                        TextButton(onClick = { exportBackup.launch("TicketVault-copia.zip") }, enabled = tickets.isNotEmpty()) { Text("Copia") }
+                        TextButton(onClick = { exportBackup.launch("TicketVault-copia.zip") }, enabled = tickets.isNotEmpty()) { Text("Exportar") }
                         TextButton(onClick = {
                             checkingUpdate = true
                             onCheckUpdates { tag, url ->
@@ -379,6 +379,7 @@ fun TicketVaultApp(
             Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
                 Text("Tus tickets, guardados en privado", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text("Las fotos se guardan dentro de TicketVault, no aparecen en Galería ni en Google Fotos.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Exportar crea un ZIP con tus tickets y fotografías para guardarlo o restaurarlo como copia de seguridad.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(14.dp))
                 OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("Buscar comercio, importe o notas…") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
