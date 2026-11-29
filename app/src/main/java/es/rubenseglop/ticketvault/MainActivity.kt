@@ -59,6 +59,8 @@ import java.io.FileOutputStream
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 private const val GITHUB_RELEASES_API = "https://api.github.com/repos/rubenseglop/TicketVault/releases/latest"
 private const val CURRENT_VERSION = "1.1.0"
@@ -249,6 +251,37 @@ fun TicketVaultApp(
     }
 
     val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { startCapture() }
+    val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { output ->
+                    ZipOutputStream(output).use { zip ->
+                        val csv = buildString {
+                            appendLine("id,establecimiento,fecha,importe,latitud,longitud,notas,imagen")
+                            tickets.forEach { t ->
+                                fun q(value: String) = "\"" + value.replace("\"", "\"\"") + "\""
+                                appendLine(listOf(t.id, q(t.merchant), q(DateFormat.getDateTimeInstance().format(Date(t.createdAt))),
+                                    q(t.amount), q(t.latitude?.toString() ?: ""), q(t.longitude?.toString() ?: ""),
+                                    q(t.notes), q(t.id + ".jpg")).joinToString(","))
+                            }
+                        }
+                        zip.putNextEntry(ZipEntry("tickets.csv"))
+                        zip.write(csv.toByteArray(Charsets.UTF_8))
+                        zip.closeEntry()
+                        tickets.forEach { t ->
+                            val photo = File(t.imagePath)
+                            if (photo.exists()) {
+                                zip.putNextEntry(ZipEntry("fotos/" + t.id + ".jpg"))
+                                photo.inputStream().use { it.copyTo(zip) }
+                                zip.closeEntry()
+                            }
+                        }
+                    }
+                }
+                status = "Copia exportada: ${tickets.size} tickets y sus fotografías."
+            } catch (_: Exception) { status = "No se pudo crear la copia de seguridad." }
+        }
+    }
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         if (success && pendingFile?.exists() == true && pendingFile!!.length() > 0) {
             pendingLocation = captureLocation()
@@ -310,6 +343,7 @@ fun TicketVaultApp(
                     title = { Text("TicketVault", fontWeight = FontWeight.Bold) },
                     navigationIcon = { Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.padding(start = 16.dp)) },
                     actions = {
+                        TextButton(onClick = { exportBackup.launch("TicketVault-copia.zip") }, enabled = tickets.isNotEmpty()) { Text("Copia") }
                         TextButton(onClick = {
                             checkingUpdate = true
                             onCheckUpdates { tag, url ->
