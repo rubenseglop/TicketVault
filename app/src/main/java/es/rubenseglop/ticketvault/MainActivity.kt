@@ -250,7 +250,6 @@ fun TicketVaultApp(
         } catch (_: Exception) { null }
     }
 
-    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { startCapture() }
     val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) {
             try {
@@ -303,6 +302,8 @@ fun TicketVaultApp(
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         takePicture.launch(uri)
     }
+
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { startCapture() }
 
     fun share(ticket: Ticket) {
         val file = File(ticket.imagePath)
