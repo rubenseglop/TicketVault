@@ -14,6 +14,8 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Build
 import android.provider.Settings
+import android.provider.MediaStore
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -66,7 +68,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 private const val GITHUB_RELEASES_API = "https://api.github.com/repos/rubenseglop/TicketVault/releases/latest"
-private const val CURRENT_VERSION = "1.2.1"
+private const val CURRENT_VERSION = "1.3.0"
 
 data class Ticket(
     val id: String,
@@ -293,6 +295,10 @@ fun TicketVaultApp(
     var updateInfo by remember { mutableStateOf<String?>(null) }
     var updateUrl by remember { mutableStateOf<String?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
+    var galleryQueue by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingSourceUri by remember { mutableStateOf<Uri?>(null) }
+    var showOriginalDeleteDialog by remember { mutableStateOf(false) }
+    var deleteOriginalUri by remember { mutableStateOf<Uri?>(null) }
 
     fun captureLocation(): Location? {
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -337,6 +343,20 @@ fun TicketVaultApp(
             } catch (_: Exception) { status = "No se pudo crear la copia de seguridad." }
         }
     }
+    val deleteOriginalLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) status = "Fotografía original eliminada de la galería."
+        else status = "Se ha conservado la fotografía original."
+        deleteOriginalUri = null
+        val next = galleryQueue.firstOrNull()
+        if (next != null) { galleryQueue = galleryQueue.drop(1); importGalleryImage(next) }
+    }
+    val galleryPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) {
+            galleryQueue = uris.drop(1)
+            importGalleryImage(uris.first())
+        }
+    }
+
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         if (success && pendingFile?.exists() == true && pendingFile!!.length() > 0) {
             pendingLocation = captureLocation()
@@ -371,6 +391,51 @@ fun TicketVaultApp(
         } else {
             pendingFile?.delete()
             status = "No se ha podido guardar la fotografía."
+        }
+    }
+
+    fun importGalleryImage(source: Uri) {
+        captureTime = System.currentTimeMillis()
+        val id = "ticket_${captureTime}_${System.nanoTime()}"
+        val destination = store.imageFile(id)
+        try {
+            val bitmap = context.contentResolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it) }
+                ?: throw IllegalStateException("No se pudo leer la imagen")
+            FileOutputStream(destination).use { output ->
+                if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, output)) {
+                    throw IllegalStateException("No se pudo convertir la imagen")
+                }
+            }
+            bitmap.recycle()
+            pendingFile = destination
+            pendingSourceUri = source
+            pendingLocation = null
+            merchant = ""
+            amount = ""
+            amountEdited = false
+            notes = ""
+            ocrStatus = "Leyendo la fotografía con OCR en el móvil…"
+            showSaveDialog = true
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            recognizer.process(InputImage.fromFilePath(context, Uri.fromFile(destination)))
+                .addOnSuccessListener { result ->
+                    val detected = extractReceiptAmount(result.text)
+                    if (!amountEdited) {
+                        if (detected != null) {
+                            amount = detected
+                            ocrStatus = "Importe detectado automáticamente. Comprueba que sea correcto."
+                        } else ocrStatus = "No he encontrado un TOTAL claro. Puedes introducirlo manualmente."
+                    }
+                }
+                .addOnFailureListener {
+                    if (!amountEdited) ocrStatus = "No se ha podido leer la imagen. Puedes introducir el importe manualmente."
+                }
+                .addOnCompleteListener { recognizer.close() }
+        } catch (_: Exception) {
+            destination.delete()
+            status = "No se ha podido importar una de las fotografías."
+            val next = galleryQueue.firstOrNull()
+            if (next != null) { galleryQueue = galleryQueue.drop(1); importGalleryImage(next) }
         }
     }
 
@@ -465,7 +530,11 @@ fun TicketVaultApp(
                 Text("Tus tickets, guardados en privado", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text("Las fotos se guardan dentro de TicketVault, no aparecen en Galería ni en Google Fotos.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Exportar crea un ZIP con tus tickets y fotografías para conservar una copia de seguridad fuera del móvil.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = { galleryPicker.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Importar fotos desde galería")
+                }
+                Spacer(Modifier.height(10.dp))
                 OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("Buscar comercio, importe o notas…") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
                 Spacer(Modifier.height(10.dp))
@@ -480,7 +549,7 @@ fun TicketVaultApp(
                             Icon(Icons.Default.ReceiptLong, null, modifier = Modifier.size(52.dp), tint = MaterialTheme.colorScheme.outline)
                             Spacer(Modifier.height(8.dp))
                             Text(if (tickets.isEmpty()) "Todavía no tienes tickets" else "No hay resultados")
-                            Text("Fotografía un ticket para crear tu archivo privado.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Fotografía o importa un ticket desde la galería para crear tu archivo privado.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 } else {
@@ -539,6 +608,11 @@ fun TicketVaultApp(
                     }
                     showSaveDialog = false
                     pendingFile = null
+                    if (pendingSourceUri != null) showOriginalDeleteDialog = true
+                    else {
+                        val next = galleryQueue.firstOrNull()
+                        if (next != null) { galleryQueue = galleryQueue.drop(1); importGalleryImage(next) }
+                    }
                 }) { Text("Guardar") }
             },
             dismissButton = {
@@ -546,7 +620,50 @@ fun TicketVaultApp(
                     pendingFile?.delete()
                     pendingFile = null
                     showSaveDialog = false
+                    pendingSourceUri = null
+                    val next = galleryQueue.firstOrNull()
+                    if (next != null) { galleryQueue = galleryQueue.drop(1); importGalleryImage(next) }
                 }) { Text("Descartar foto") }
+            }
+        )
+    }
+
+    if (showOriginalDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showOriginalDeleteDialog = false
+                pendingSourceUri = null
+                val next = galleryQueue.firstOrNull()
+                if (next != null) { galleryQueue = galleryQueue.drop(1); importGalleryImage(next) }
+            },
+            title = { Text("¿Eliminar la foto original?") },
+            text = { Text("El ticket ya está guardado en TicketVault. Si eliminas la fotografía original, Android te pedirá confirmar el borrado en la galería. Si prefieres conservarla, no se tocará.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val source = pendingSourceUri
+                    showOriginalDeleteDialog = false
+                    pendingSourceUri = null
+                    if (source != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        try {
+                            val request = MediaStore.createDeleteRequest(context.contentResolver, listOf(source))
+                            deleteOriginalUri = source
+                            deleteOriginalLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                        } catch (_: Exception) { status = "Android no ha permitido solicitar el borrado; la foto original se conserva." }
+                    } else status = "En esta versión de Android no se puede solicitar el borrado desde TicketVault; la foto original se conserva."
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                        val next = galleryQueue.firstOrNull()
+                        if (next != null) { galleryQueue = galleryQueue.drop(1); importGalleryImage(next) }
+                    }
+                }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Eliminar original") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showOriginalDeleteDialog = false
+                    pendingSourceUri = null
+                    status = "Foto importada; original conservado en la galería."
+                    val next = galleryQueue.firstOrNull()
+                    if (next != null) { galleryQueue = galleryQueue.drop(1); importGalleryImage(next) }
+                }) { Text("Conservar original") }
             }
         )
     }
