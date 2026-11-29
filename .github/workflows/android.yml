@@ -26,8 +26,19 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - name: Build debug APK
-        run: gradle assembleDebug
+      - name: Build debug APK (retry transient repository errors)
+        run: |
+          for attempt in 1 2 3; do
+            echo "Build attempt $attempt/3"
+            if gradle assembleDebug --no-daemon; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep $((attempt * 20))
+            fi
+          done
+          echo "Build failed after 3 attempts."
+          exit 1
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
@@ -52,7 +63,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          gradle assembleRelease
+          gradle assembleRelease --no-daemon
           test -f app/build/outputs/apk/release/app-release.apk
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
