@@ -66,7 +66,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 private const val GITHUB_RELEASES_API = "https://api.github.com/repos/rubenseglop/TicketVault/releases/latest"
-private const val CURRENT_VERSION = "1.2.0"
+private const val CURRENT_VERSION = "1.2.1"
 
 data class Ticket(
     val id: String,
@@ -83,25 +83,50 @@ data class Ticket(
 private fun extractReceiptAmount(rawText: String): String? {
     val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
     val amountPattern = Regex("(?<!\\d)(\\d{1,3}(?:[.\\s]\\d{3})*[,.]\\d{2}|\\d+[,.]\\d{2})(?!\\d)")
-    val excluded = listOf("SUBTOTAL", "BASE IMPONIBLE", "IVA", "CAMBIO", "DESCUENTO", "AHORRO", "DEVOLUCION")
-    val keywords = listOf("TOTAL A PAGAR", "IMPORTE TOTAL", "TOTAL EUR", "A PAGAR", "TOTAL")
     fun normalized(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "").uppercase(Locale.ROOT)
-    for (keyword in keywords) {
-        for (index in lines.indices) {
-            val line = lines[index]
-            val normalizedLine = normalized(line)
-            if (!normalizedLine.contains(keyword) || excluded.any { normalizedLine.contains(it) }) continue
-            val candidates = amountPattern.findAll(line).toList()
-            val candidate = candidates.lastOrNull()?.value
-                ?: if (index + 1 < lines.size) amountPattern.findAll(lines[index + 1]).lastOrNull()?.value else null
-            if (candidate != null) {
-                var value = candidate.replace(" ", "")
-                if (value.contains(',') && value.contains('.')) value = value.replace(".", "")
-                value = value.replace('.', ',')
-                return "$value €"
-            }
+        .replace(Regex("\\p{Mn}+"), "").uppercase(Locale.ROOT).replace(Regex("[^A-Z0-9% ]"), " ")
+        .replace(Regex("\\s+"), " ").trim()
+
+    // Los importes de estas líneas pertenecen a desgloses, nunca al total de compra.
+    val taxOrAdjustment = listOf(
+        "IVA", "CUOTA", "IMPUESTO", "IMPUESTOS", "BASE IMPONIBLE", "BASE", "SUBTOTAL",
+        "RECARGO", "RETENCION", "IRPF", "DESGLOSE", "DESCUENTO", "AHORRO", "CAMBIO",
+        "DEVOLUCION", "EURO"
+    )
+    fun isTaxLine(line: String): Boolean {
+        val n = normalized(line)
+        return taxOrAdjustment.any { n == it || n.startsWith("$it ") || n.contains(" $it ") } ||
+            Regex("(^| )\\d{1,2} ?%($| )").containsMatchIn(n)
+    }
+    fun format(candidate: String): String {
+        var value = candidate.replace(" ", "")
+        if (value.contains(',') && value.contains('.')) value = value.replace(".", "")
+        value = value.replace('.', ',')
+        return "$value €"
+    }
+
+    // Primero, etiquetas inequívocas de importe final. Nunca se toma un importe
+    // de la línea siguiente si esta parece pertenecer a la tabla de impuestos.
+    val strongLabels = listOf(
+        "TOTAL A PAGAR", "TOTAL A ABONAR", "IMPORTE TOTAL", "TOTAL FACTURA",
+        "TOTAL TICKET", "IMPORTE A PAGAR", "IMPORTE A ABONAR", "A PAGAR", "A ABONAR"
+    )
+    for (index in lines.indices) {
+        val n = normalized(lines[index])
+        if (isTaxLine(lines[index]) || strongLabels.none { n.contains(it) }) continue
+        amountPattern.findAll(lines[index]).lastOrNull()?.value?.let { return format(it) }
+        val next = lines.getOrNull(index + 1) ?: continue
+        if (!isTaxLine(next) && normalized(next).matches(Regex("[0-9., ]+"))) {
+            amountPattern.findAll(next).singleOrNull()?.value?.let { return format(it) }
         }
+    }
+
+    // "TOTAL" a secas es ambiguo: solo se acepta si lleva el importe en la
+    // misma línea. Así no se salta de la etiqueta a una cuota IVA en otra fila.
+    for (line in lines) {
+        val n = normalized(line)
+        if (isTaxLine(line) || !Regex("(^| )TOTAL($| )").containsMatchIn(n)) continue
+        amountPattern.findAll(line).lastOrNull()?.value?.let { return format(it) }
     }
     return null
 }
