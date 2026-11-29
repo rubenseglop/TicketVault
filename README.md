@@ -1,20 +1,24 @@
 # TicketVault
 
-Aplicación Android para fotografiar, organizar, geolocalizar y compartir tickets y facturas.
+Aplicación Android privada para fotografiar, archivar, buscar, consultar y compartir tickets y facturas.
 
-## Primera versión
+## Funciones
 - Captura desde la cámara del teléfono.
-- Fotografías almacenadas en el directorio privado de la aplicación (no se guardan en DCIM ni en la galería).
-- Fecha y hora de captura.
+- Fotografías almacenadas exclusivamente en el directorio privado de la aplicación (no se guardan en DCIM, Galería ni Google Fotos).
+- Fecha y hora registradas al iniciar la captura.
 - Coordenadas GPS opcionales, con permiso del usuario.
-- Nombre del establecimiento editable.
-- Búsqueda por establecimiento y ubicación.
-- Compartir el ticket mediante el menú de Android.
+- Nombre del establecimiento, importe y notas editables.
+- Listado con miniaturas y búsqueda por comercio, importe, notas y fecha.
+- Visor a pantalla completa con ampliación por pellizco y desplazamiento.
+- Edición y eliminación de tickets con confirmación.
+- Compartir un ticket con su fotografía y metadatos.
+- Exportar una copia ZIP con las fotografías y un CSV de los datos.
+- Comprobación de versiones en GitHub Releases y descarga/instalación desde la aplicación.
 
-Los datos se guardan localmente en el dispositivo. No hay sincronización en la nube.
+Los datos permanecen localmente en el dispositivo. No hay sincronización en la nube.
 
 ## Compilar
-Abrir el proyecto con Android Studio (JDK 17, Android SDK 35) o ejecutar:
+JDK 17 y Android SDK 35:
 
 ```bash
 gradle assembleDebug
@@ -23,6 +27,12 @@ gradle assembleDebug
 APK: `app/build/outputs/apk/debug/app-debug.apk`
 
 ## Firma y actualizaciones
-TicketVault tendrá un certificado de firma propio, independiente de cualquier otra aplicación. No se debe reutilizar el keystore de conSaldoApp ni de ToolboxApp.
+TicketVault debe mantener siempre el mismo certificado de firma para que Android permita actualizarla sin desinstalarla ni perder los tickets. El certificado será exclusivo de TicketVault; no se debe reutilizar el de conSaldoApp ni el de ToolboxApp.
 
-La publicación firmada se habilitará mediante GitHub Actions y GitHub Secrets. Nunca subas el keystore ni sus contraseñas al repositorio.
+La publicación firmada usa estos GitHub Actions Secrets:
+- `SIGNING_KEYSTORE_BASE64`
+- `KEYSTORE_PASSWORD`
+- `KEY_ALIAS`
+- `KEY_PASSWORD`
+
+Nunca se debe subir el keystore ni sus contraseñas al repositorio. Antes de publicar la primera Release firmada hay que resolver la continuidad de firma con la APK de prueba ya instalada en los dispositivos.
