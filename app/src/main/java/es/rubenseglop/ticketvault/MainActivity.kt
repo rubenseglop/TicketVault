@@ -343,6 +343,52 @@ fun TicketVaultApp(
             } catch (_: Exception) { status = "No se pudo crear la copia de seguridad." }
         }
     }
+    fun importGalleryImage(source: Uri) {
+        captureTime = System.currentTimeMillis()
+        val id = "ticket_${captureTime}_${System.nanoTime()}"
+        val destination = store.imageFile(id)
+        try {
+            val bitmap = context.contentResolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it) }
+                ?: throw IllegalStateException("No se pudo leer la imagen")
+            FileOutputStream(destination).use { output ->
+                if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, output)) {
+                    throw IllegalStateException("No se pudo convertir la imagen")
+                }
+            }
+            bitmap.recycle()
+            pendingFile = destination
+            pendingSourceUri = source
+            pendingLocation = null
+            merchant = ""
+            amount = ""
+            amountEdited = false
+            notes = ""
+            ocrStatus = "Leyendo la fotografía con OCR en el móvil…"
+            showSaveDialog = true
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            recognizer.process(InputImage.fromFilePath(context, Uri.fromFile(destination)))
+                .addOnSuccessListener { result ->
+                    val detected = extractReceiptAmount(result.text)
+                    if (!amountEdited) {
+                        if (detected != null) {
+                            amount = detected
+                            ocrStatus = "Importe detectado automáticamente. Comprueba que sea correcto."
+                        } else ocrStatus = "No he encontrado un TOTAL claro. Puedes introducirlo manualmente."
+                    }
+                }
+                .addOnFailureListener {
+                    if (!amountEdited) ocrStatus = "No se ha podido leer la imagen. Puedes introducir el importe manualmente."
+                }
+                .addOnCompleteListener { recognizer.close() }
+        } catch (_: Exception) {
+            destination.delete()
+            status = "No se ha podido importar una de las fotografías."
+            val next = galleryQueue.firstOrNull()
+            if (next != null) { galleryQueue = galleryQueue.drop(1); importGalleryImage(next) }
+        }
+    }
+
+
     val deleteOriginalLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) status = "Fotografía original eliminada de la galería."
         else status = "Se ha conservado la fotografía original."
@@ -394,50 +440,6 @@ fun TicketVaultApp(
         }
     }
 
-    fun importGalleryImage(source: Uri) {
-        captureTime = System.currentTimeMillis()
-        val id = "ticket_${captureTime}_${System.nanoTime()}"
-        val destination = store.imageFile(id)
-        try {
-            val bitmap = context.contentResolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it) }
-                ?: throw IllegalStateException("No se pudo leer la imagen")
-            FileOutputStream(destination).use { output ->
-                if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, output)) {
-                    throw IllegalStateException("No se pudo convertir la imagen")
-                }
-            }
-            bitmap.recycle()
-            pendingFile = destination
-            pendingSourceUri = source
-            pendingLocation = null
-            merchant = ""
-            amount = ""
-            amountEdited = false
-            notes = ""
-            ocrStatus = "Leyendo la fotografía con OCR en el móvil…"
-            showSaveDialog = true
-            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            recognizer.process(InputImage.fromFilePath(context, Uri.fromFile(destination)))
-                .addOnSuccessListener { result ->
-                    val detected = extractReceiptAmount(result.text)
-                    if (!amountEdited) {
-                        if (detected != null) {
-                            amount = detected
-                            ocrStatus = "Importe detectado automáticamente. Comprueba que sea correcto."
-                        } else ocrStatus = "No he encontrado un TOTAL claro. Puedes introducirlo manualmente."
-                    }
-                }
-                .addOnFailureListener {
-                    if (!amountEdited) ocrStatus = "No se ha podido leer la imagen. Puedes introducir el importe manualmente."
-                }
-                .addOnCompleteListener { recognizer.close() }
-        } catch (_: Exception) {
-            destination.delete()
-            status = "No se ha podido importar una de las fotografías."
-            val next = galleryQueue.firstOrNull()
-            if (next != null) { galleryQueue = galleryQueue.drop(1); importGalleryImage(next) }
-        }
-    }
 
     fun startCapture() {
         captureTime = System.currentTimeMillis()
