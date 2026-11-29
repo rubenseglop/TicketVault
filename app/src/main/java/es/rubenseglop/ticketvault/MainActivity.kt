@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.location.Location
 import android.location.LocationManager
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
@@ -63,7 +66,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 private const val GITHUB_RELEASES_API = "https://api.github.com/repos/rubenseglop/TicketVault/releases/latest"
-private const val CURRENT_VERSION = "1.1.0"
+private const val CURRENT_VERSION = "1.2.0"
 
 data class Ticket(
     val id: String,
@@ -76,6 +79,32 @@ data class Ticket(
     val amount: String = "",
     val notes: String = ""
 )
+
+private fun extractReceiptAmount(rawText: String): String? {
+    val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
+    val amountPattern = Regex("(?<!\\d)(\\d{1,3}(?:[.\\s]\\d{3})*[,.]\\d{2}|\\d+[,.]\\d{2})(?!\\d)")
+    val excluded = listOf("SUBTOTAL", "BASE IMPONIBLE", "IVA", "CAMBIO", "DESCUENTO", "AHORRO", "DEVOLUCION")
+    val keywords = listOf("TOTAL A PAGAR", "IMPORTE TOTAL", "TOTAL EUR", "A PAGAR", "TOTAL")
+    fun normalized(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{Mn}+"), "").uppercase(Locale.ROOT)
+    for (keyword in keywords) {
+        for (index in lines.indices) {
+            val line = lines[index]
+            val normalizedLine = normalized(line)
+            if (!normalizedLine.contains(keyword) || excluded.any { normalizedLine.contains(it) }) continue
+            val candidates = amountPattern.findAll(line).toList()
+            val candidate = candidates.lastOrNull()?.value
+                ?: if (index + 1 < lines.size) amountPattern.findAll(lines[index + 1]).lastOrNull()?.value else null
+            if (candidate != null) {
+                var value = candidate.replace(" ", "")
+                if (value.contains(',') && value.contains('.')) value = value.replace(".", "")
+                value = value.replace('.', ',')
+                return "$value €"
+            }
+        }
+    }
+    return null
+}
 
 class TicketStore(private val context: Context) {
     private val folder = File(context.filesDir, "receipts").apply { mkdirs() }
@@ -227,6 +256,8 @@ fun TicketVaultApp(
     var merchant by remember { mutableStateOf("") }
     var amount by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+    var amountEdited by remember { mutableStateOf(false) }
+    var ocrStatus by remember { mutableStateOf("") }
     var pendingLocation by remember { mutableStateOf<Location?>(null) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Ticket?>(null) }
@@ -286,8 +317,32 @@ fun TicketVaultApp(
             pendingLocation = captureLocation()
             merchant = ""
             amount = ""
+            amountEdited = false
             notes = ""
+            ocrStatus = "Leyendo el ticket con OCR en el móvil…"
             showSaveDialog = true
+            try {
+                val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                val image = InputImage.fromFilePath(context, Uri.fromFile(pendingFile!!))
+                recognizer.process(image)
+                    .addOnSuccessListener { result ->
+                        val detected = extractReceiptAmount(result.text)
+                        if (!amountEdited) {
+                            if (detected != null) {
+                                amount = detected
+                                ocrStatus = "Importe detectado automáticamente. Comprueba que sea correcto."
+                            } else {
+                                ocrStatus = "No he encontrado un TOTAL claro. Puedes introducir el importe manualmente."
+                            }
+                        }
+                    }
+                    .addOnFailureListener {
+                        if (!amountEdited) ocrStatus = "No se ha podido leer el ticket. Puedes introducir el importe manualmente."
+                    }
+                    .addOnCompleteListener { recognizer.close() }
+            } catch (_: Exception) {
+                ocrStatus = "No se ha podido procesar la imagen. Puedes introducir el importe manualmente."
+            }
         } else {
             pendingFile?.delete()
             status = "No se ha podido guardar la fotografía."
@@ -357,9 +412,14 @@ fun TicketVaultApp(
                                     val isNewer = (0 until maxOf(newer.size, current.size)).asSequence()
                                         .map { i -> newer.getOrElse(i) { 0 }.compareTo(current.getOrElse(i) { 0 }) }
                                         .firstOrNull { it != 0 }?.let { it > 0 } ?: false
-                                    if (isNewer && !url.isNullOrBlank()) {
-                                        updateInfo = "Nueva versión disponible: $tag"
-                                        updateUrl = url
+                                    if (isNewer) {
+                                        if (!url.isNullOrBlank()) {
+                                            updateInfo = "Nueva versión disponible: $tag"
+                                            updateUrl = url
+                                        } else {
+                                            updateInfo = "GitHub publica $tag, pero todavía no hay ningún APK adjunto. Inténtalo más tarde."
+                                            updateUrl = null
+                                        }
                                     } else updateInfo = "Tienes la versión $CURRENT_VERSION. No hay actualizaciones."
                                 }
                             }
@@ -434,7 +494,8 @@ fun TicketVaultApp(
                 Column {
                     OutlinedTextField(value = merchant, onValueChange = { merchant = it }, label = { Text("Establecimiento") }, placeholder = { Text("Ej. Carrefour, Burger King…") }, singleLine = true)
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = amount, onValueChange = { amount = it }, label = { Text("Importe (opcional)") }, placeholder = { Text("Ej. 23,50 €") }, singleLine = true)
+                    OutlinedTextField(value = amount, onValueChange = { amount = it; amountEdited = true }, label = { Text("Importe (opcional)") }, placeholder = { Text("Ej. 23,50 €") }, singleLine = true)
+                    if (ocrStatus.isNotBlank()) { Text(ocrStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary); Spacer(Modifier.height(6.dp)) }
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notas (opcional)") }, minLines = 2)
                     Spacer(Modifier.height(8.dp))
