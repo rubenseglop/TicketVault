@@ -45,7 +45,6 @@ namespace = "es.rubenseglop.ticketvault"
         release {
             signingConfig = signingConfigs.getByName("masterRelease")
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
         }
     }
 
