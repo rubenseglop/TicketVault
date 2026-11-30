@@ -41,3 +41,6 @@ Nunca se debe subir el keystore ni sus contraseñas al repositorio. Antes de pub
 ## Release 1.3.1
 
 Incluye comprobación automática de nuevas versiones al abrir TicketVault. La instalación siempre requiere confirmación del usuario en Android.
+
+
+La aplicación comprueba las nuevas versiones al abrirse y permite descargar la APK desde GitHub. La instalación requiere confirmación del usuario.
