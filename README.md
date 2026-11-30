@@ -44,3 +44,6 @@ Incluye comprobación automática de nuevas versiones al abrir TicketVault. La i
 
 
 La aplicación comprueba las nuevas versiones al abrirse y permite descargar la APK desde GitHub. La instalación requiere confirmación del usuario.
+
+
+El aviso de actualización ofrece las acciones «Actualizar» y «Más tarde»; no instala APK sin confirmación.
