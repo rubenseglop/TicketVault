@@ -68,7 +68,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 private const val GITHUB_RELEASES_API = "https://api.github.com/repos/rubenseglop/TicketVault/releases/latest"
-private const val CURRENT_VERSION = "1.3.0"
+private val CURRENT_VERSION get() = BuildConfig.VERSION_NAME
 
 data class Ticket(
     val id: String,
@@ -295,6 +295,23 @@ fun TicketVaultApp(
     var updateInfo by remember { mutableStateOf<String?>(null) }
     var updateUrl by remember { mutableStateOf<String?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        onCheckUpdates { tag, url ->
+            if (!tag.isNullOrBlank() && !url.isNullOrBlank()) {
+                val latest = tag.removePrefix("v").removePrefix("V")
+                val newer = latest.split(".").mapNotNull { it.toIntOrNull() }
+                val current = CURRENT_VERSION.split(".").mapNotNull { it.toIntOrNull() }
+                val isNewer = (0 until maxOf(newer.size, current.size)).asSequence()
+                    .map { i -> newer.getOrElse(i) { 0 }.compareTo(current.getOrElse(i) { 0 }) }
+                    .firstOrNull { it != 0 }?.let { it > 0 } ?: false
+                if (isNewer) {
+                    updateInfo = "Nueva versión disponible: $tag"
+                    updateUrl = url
+                }
+            }
+        }
+    }
+
     var galleryQueue by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var pendingSourceUri by remember { mutableStateOf<Uri?>(null) }
     var showOriginalDeleteDialog by remember { mutableStateOf(false) }
@@ -777,7 +794,7 @@ fun TicketVaultApp(
                         updateInfo = null
                         updateUrl = null
                     }
-                }) { Text("Abrir descarga") }
+                }) { Text("Actualizar") }
                 else TextButton(onClick = { updateInfo = null }) { Text("Aceptar") }
             }
         )
