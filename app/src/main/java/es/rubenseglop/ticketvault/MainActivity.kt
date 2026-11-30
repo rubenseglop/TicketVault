@@ -68,7 +68,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 private const val GITHUB_RELEASES_API = "https://api.github.com/repos/rubenseglop/TicketVault/releases/latest"
-private val CURRENT_VERSION get() = BuildConfig.VERSION_NAME
+private const val CURRENT_VERSION = "1.3.1"
 
 data class Ticket(
     val id: String,
