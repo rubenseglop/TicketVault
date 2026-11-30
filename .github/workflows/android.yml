@@ -101,8 +101,22 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish signed GitHub Release
+      - name: Check whether this version already has a Release
+        id: release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if gh release view "${{ steps.version.outputs.tag }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release already exists; keeping the published APK unchanged."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish signed GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.release.outputs.exists != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
