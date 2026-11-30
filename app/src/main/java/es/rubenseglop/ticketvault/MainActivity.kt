@@ -796,6 +796,11 @@ fun TicketVaultApp(
                     }
                 }) { Text("Actualizar") }
                 else TextButton(onClick = { updateInfo = null }) { Text("Aceptar") }
+            },
+            dismissButton = {
+                if (updateUrl != null) TextButton(onClick = { updateInfo = null; updateUrl = null }) {
+                    Text("Más tarde")
+                }
             }
         )
     }
