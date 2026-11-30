@@ -36,3 +36,8 @@ La publicación firmada usa estos GitHub Actions Secrets:
 - `KEY_PASSWORD`
 
 Nunca se debe subir el keystore ni sus contraseñas al repositorio. Antes de publicar la primera Release firmada hay que resolver la continuidad de firma con la APK de prueba ya instalada en los dispositivos.
+
+
+## Release 1.3.1
+
+Incluye comprobación automática de nuevas versiones al abrir TicketVault. La instalación siempre requiere confirmación del usuario en Android.
