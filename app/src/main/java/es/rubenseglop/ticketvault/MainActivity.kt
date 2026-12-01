@@ -189,12 +189,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             TicketVaultApp(
                 onCheckUpdates = { callback -> checkLatestRelease(callback) },
-                onInstallUpdate = { url, callback -> downloadAndInstall(url, callback) }
+                onInstallUpdate = { url, callback, progress -> downloadAndInstall(url, callback, progress) }
             )
         }
     }
 
-    private fun downloadAndInstall(apkUrl: String, callback: (String) -> Unit) {
+    private fun downloadAndInstall(apkUrl: String, callback: (String) -> Unit, onProgress: (Long, Long) -> Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
             callback("Android necesita que autorices a TicketVault a instalar actualizaciones. Activa «Permitir desde esta fuente» y vuelve a pulsar Actualizar.")
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + packageName)))
@@ -212,7 +212,21 @@ class MainActivity : ComponentActivity() {
                         instanceFollowRedirects = true
                         setRequestProperty("User-Agent", "TicketVault-Android")
                     }
-                    connection.inputStream.use { input -> FileOutputStream(file).use { output -> input.copyTo(output) } }
+                    connection.inputStream.use { input ->
+                        FileOutputStream(file).use { output ->
+                            val total = connection.contentLengthLong
+                            var downloaded = 0L
+                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                                downloaded += count
+                                runOnUiThread { onProgress(downloaded, total) }
+                            }
+                            output.flush()
+                        }
+                    }
                     connection.disconnect()
                     if (file.length() < 100_000) throw IllegalStateException("El APK descargado parece incompleto")
                     file
@@ -272,7 +286,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TicketVaultApp(
     onCheckUpdates: ((String?, String?) -> Unit) -> Unit,
-    onInstallUpdate: (String, (String) -> Unit) -> Unit
+    onInstallUpdate: (String, (String) -> Unit, (Long, Long) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val store = remember { TicketStore(context) }
@@ -295,6 +309,10 @@ fun TicketVaultApp(
     var updateInfo by remember { mutableStateOf<String?>(null) }
     var updateUrl by remember { mutableStateOf<String?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
+    var downloadingUpdate by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableFloatStateOf(0f) }
+    var updateDownloaded by remember { mutableLongStateOf(0L) }
+    var updateTotal by remember { mutableLongStateOf(-1L) }
     LaunchedEffect(Unit) {
         onCheckUpdates { tag, url ->
             if (!tag.isNullOrBlank() && !url.isNullOrBlank()) {
@@ -784,21 +802,43 @@ fun TicketVaultApp(
 
     updateInfo?.let { message ->
         AlertDialog(
-            onDismissRequest = { updateInfo = null; updateUrl = null },
+            onDismissRequest = { if (!downloadingUpdate) { updateInfo = null; updateUrl = null } },
             title = { Text("Actualizaciones") },
-            text = { Text(message) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(message)
+                    if (downloadingUpdate) {
+                        if (updateTotal > 0) {
+                            LinearProgressIndicator(progress = updateProgress / 100f, modifier = Modifier.fillMaxWidth())
+                            Text("${updateProgress.toInt()} % · ${"%.1f".format(updateDownloaded / 1048576f)} / ${"%.1f".format(updateTotal / 1048576f)} MB", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text("Descargando APK…", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 if (updateUrl != null) TextButton(onClick = {
-                    onInstallUpdate(updateUrl!!) { message ->
-                        status = message
+                    downloadingUpdate = true
+                    updateProgress = 0f
+                    updateDownloaded = 0L
+                    updateTotal = -1L
+                    onInstallUpdate(updateUrl!!, { result ->
+                        downloadingUpdate = false
+                        status = result
                         updateInfo = null
                         updateUrl = null
-                    }
-                }) { Text("Actualizar") }
+                    }, { downloaded, total ->
+                        updateDownloaded = downloaded
+                        updateTotal = total
+                        if (total > 0) updateProgress = downloaded.toFloat() / total * 100f
+                    })
+                }, enabled = !downloadingUpdate) { Text(if (downloadingUpdate) "Descargando…" else "Actualizar") }
                 else TextButton(onClick = { updateInfo = null }) { Text("Aceptar") }
             },
             dismissButton = {
-                if (updateUrl != null) TextButton(onClick = { updateInfo = null; updateUrl = null }) {
+                if (updateUrl != null) TextButton(enabled = !downloadingUpdate, onClick = { updateInfo = null; updateUrl = null }) {
                     Text("Más tarde")
                 }
             }
