@@ -216,13 +216,17 @@ class MainActivity : ComponentActivity() {
                         FileOutputStream(file).use { output ->
                             val total = connection.contentLengthLong
                             var downloaded = 0L
+                            var lastReported = 0L
                             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                             while (true) {
                                 val count = input.read(buffer)
                                 if (count < 0) break
                                 output.write(buffer, 0, count)
                                 downloaded += count
-                                runOnUiThread { onProgress(downloaded, total) }
+                                if (downloaded - lastReported >= 256 * 1024L || (total > 0 && downloaded >= total)) {
+                                    lastReported = downloaded
+                                    runOnUiThread { onProgress(downloaded, total) }
+                                }
                             }
                             output.flush()
                         }
