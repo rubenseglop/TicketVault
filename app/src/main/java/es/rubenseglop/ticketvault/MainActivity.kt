@@ -405,7 +405,8 @@ fun TicketVaultApp(
             amountEdited = false
             notes = ""
             ocrStatus = "Leyendo la fotografía con OCR en el móvil…"
-            showSaveDialog = true
+            warrantyDate = ""
+        showSaveDialog = true
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             recognizer.process(InputImage.fromFilePath(context, Uri.fromFile(destination)))
                 .addOnSuccessListener { result ->
