@@ -79,7 +79,8 @@ data class Ticket(
     val longitude: Double?,
     val place: String,
     val amount: String = "",
-    val notes: String = ""
+    val notes: String = "",
+    val warrantyUntil: String = ""
 )
 
 private fun extractReceiptAmount(rawText: String): String? {
@@ -150,7 +151,7 @@ class TicketStore(private val context: Context) {
                     o.optString("imagePath", imageFile(o.getString("id")).absolutePath),
                     if (o.isNull("latitude")) null else o.optDouble("latitude"),
                     if (o.isNull("longitude")) null else o.optDouble("longitude"),
-                    o.optString("place", ""), o.optString("amount", ""), o.optString("notes", "")
+                    o.optString("place", ""), o.optString("amount", ""), o.optString("notes", ""), o.optString("warrantyUntil", "")
                 )
             }.filter { File(it.imagePath).exists() }.sortedByDescending { it.createdAt }
         } catch (_: Exception) { emptyList() }
@@ -164,7 +165,7 @@ class TicketStore(private val context: Context) {
                 .put("createdAt", t.createdAt).put("imagePath", t.imagePath)
                 .put("latitude", t.latitude ?: JSONObject.NULL)
                 .put("longitude", t.longitude ?: JSONObject.NULL).put("place", t.place)
-                .put("amount", t.amount).put("notes", t.notes))
+                .put("amount", t.amount).put("notes", t.notes).put("warrantyUntil", t.warrantyUntil))
         }
         index.writeText(array.toString())
     }
@@ -301,6 +302,7 @@ fun TicketVaultApp(
     var merchant by remember { mutableStateOf("") }
     var amount by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+    var warrantyDate by remember { mutableStateOf("") }
     var amountEdited by remember { mutableStateOf(false) }
     var ocrStatus by remember { mutableStateOf("") }
     var pendingLocation by remember { mutableStateOf<Location?>(null) }
@@ -403,7 +405,8 @@ fun TicketVaultApp(
             amountEdited = false
             notes = ""
             ocrStatus = "Leyendo la fotografía con OCR en el móvil…"
-            showSaveDialog = true
+            warrantyDate = ""
+        showSaveDialog = true
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             recognizer.process(InputImage.fromFilePath(context, Uri.fromFile(destination)))
                 .addOnSuccessListener { result ->
@@ -633,6 +636,7 @@ fun TicketVaultApp(
                     if (ocrStatus.isNotBlank()) { Text(ocrStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary); Spacer(Modifier.height(6.dp)) }
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notas (opcional)") }, minLines = 2)
+                    OutlinedTextField(value = warrantyDate, onValueChange = { warrantyDate = it.filter { ch -> ch.isDigit() || ch == '-' }.take(10) }, label = { Text("Fin de garantía (AAAA-MM-DD)") }, placeholder = { Text("2028-12-31") }, singleLine = true)
                     Spacer(Modifier.height(8.dp))
                     Text("Fecha y hora de captura: ${DateFormat.getDateTimeInstance().format(Date(captureTime))}", style = MaterialTheme.typography.bodySmall)
                     Text(if (pendingLocation != null) "Coordenadas GPS guardadas" else "Ubicación GPS no disponible. Puedes guardar igualmente.", style = MaterialTheme.typography.bodySmall)
@@ -644,7 +648,7 @@ fun TicketVaultApp(
                     if (file != null) {
                         val loc = pendingLocation
                         store.save(Ticket(file.nameWithoutExtension, merchant.trim(), captureTime, file.absolutePath,
-                            loc?.latitude, loc?.longitude, "", amount.trim(), notes.trim()))
+                            loc?.latitude, loc?.longitude, "", amount.trim(), notes.trim(), warrantyDate.trim()))
                         tickets = store.all()
                     }
                     showSaveDialog = false
@@ -724,6 +728,7 @@ fun TicketVaultApp(
                     Text(DateFormat.getDateTimeInstance().format(Date(ticket.createdAt)))
                     if (ticket.amount.isNotBlank()) Text("Importe: ${ticket.amount}")
                     if (ticket.notes.isNotBlank()) Text("Notas: ${ticket.notes}")
+                    if (ticket.warrantyUntil.isNotBlank()) Text(warrantyStatus(ticket.warrantyUntil), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                     if (ticket.latitude != null) Text("GPS: %.6f, %.6f".format(Locale.US, ticket.latitude, ticket.longitude))
                 }
             },
@@ -742,6 +747,7 @@ fun TicketVaultApp(
         var editMerchant by remember(ticket.id) { mutableStateOf(ticket.merchant) }
         var editAmount by remember(ticket.id) { mutableStateOf(ticket.amount) }
         var editNotes by remember(ticket.id) { mutableStateOf(ticket.notes) }
+        var editWarranty by remember(ticket.id) { mutableStateOf(ticket.warrantyUntil) }
         AlertDialog(
             onDismissRequest = { editing = null },
             title = { Text("Editar ticket") },
@@ -750,11 +756,12 @@ fun TicketVaultApp(
                     OutlinedTextField(editMerchant, { editMerchant = it }, label = { Text("Establecimiento") }, singleLine = true)
                     OutlinedTextField(editAmount, { editAmount = it }, label = { Text("Importe") }, singleLine = true)
                     OutlinedTextField(editNotes, { editNotes = it }, label = { Text("Notas") }, minLines = 2)
+                    OutlinedTextField(editWarranty, { editWarranty = it.filter { ch -> ch.isDigit() || ch == '-' }.take(10) }, label = { Text("Fin de garantía (AAAA-MM-DD)") }, singleLine = true)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    store.save(ticket.copy(merchant = editMerchant.trim(), amount = editAmount.trim(), notes = editNotes.trim()))
+                    store.save(ticket.copy(merchant = editMerchant.trim(), amount = editAmount.trim(), notes = editNotes.trim(), warrantyUntil = editWarranty.trim()))
                     tickets = store.all()
                     editing = null
                 }) { Text("Guardar cambios") }
@@ -849,3 +856,15 @@ fun TicketVaultApp(
         )
     }
 }
+
+private fun warrantyStatus(rawDate: String): String = try {
+    val expiry = java.time.LocalDate.parse(rawDate)
+    val today = java.time.LocalDate.now()
+    val days = java.time.temporal.ChronoUnit.DAYS.between(today, expiry)
+    when {
+        days < 0 -> "Garantía vencida el $rawDate"
+        days == 0L -> "La garantía vence hoy"
+        days <= 30 -> "Garantía: vence en $days días ($rawDate)"
+        else -> "Garantía vigente hasta $rawDate · $days días restantes"
+    }
+} catch (_: Exception) { "Fecha de garantía no válida: $rawDate" }
