@@ -2,7 +2,7 @@ name: Build signed Android APK and publish Release
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -11,8 +11,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: android-master-signing
-  cancel-in-progress: false
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -55,11 +55,20 @@ jobs:
           echo "tag=v$VERSION_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Build debug APK for pull requests
-        if: github.event_name == 'pull_request'
+        if: github.ref != 'refs/heads/main'
         run: gradle assembleDebug --no-daemon
 
+      - name: Upload beta APK artifact
+        if: github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: TicketVault-beta-${{ github.ref_name }}-${{ github.sha }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Decode unified master signing key
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main'
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
