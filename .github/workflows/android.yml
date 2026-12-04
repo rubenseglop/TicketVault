@@ -54,6 +54,15 @@ jobs:
           echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION_NAME" >> "$GITHUB_OUTPUT"
 
+      - name: Prepare beta artifact name
+        id: beta
+        if: github.ref != 'refs/heads/main'
+        shell: bash
+        run: |
+          BRANCH="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          SAFE_BRANCH="${BRANCH//\//-}"
+          echo "branch=$SAFE_BRANCH" >> "$GITHUB_OUTPUT"
+
       - name: Build debug APK for pull requests
         if: github.ref != 'refs/heads/main'
         run: gradle assembleDebug --no-daemon
@@ -62,7 +71,7 @@ jobs:
         if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
-          name: TicketVault-beta-${{ github.ref_name }}-${{ github.sha }}
+          name: TicketVault-beta-${{ steps.beta.outputs.branch }}-${{ github.sha }}
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
