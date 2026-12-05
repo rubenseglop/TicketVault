@@ -530,6 +530,7 @@ fun TicketVaultApp(
                     title = { Text("TicketVault", fontWeight = FontWeight.Bold) },
                     navigationIcon = { Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.padding(start = 16.dp)) },
                     actions = {
+                        AppSharingButton("TicketVault")
                         TextButton(onClick = { exportBackup.launch("TicketVault-copia.zip") }, enabled = tickets.isNotEmpty()) { Text("Exportar") }
                         TextButton(onClick = {
                             checkingUpdate = true
