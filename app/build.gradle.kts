@@ -25,8 +25,8 @@ namespace = "es.rubenseglop.ticketvault"
         applicationId = "es.rubenseglop.ticketvault"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.3.3"
+        versionCode = 9
+        versionName = "1.3.4"
     }
 
     signingConfigs {
@@ -58,6 +58,7 @@ namespace = "es.rubenseglop.ticketvault"
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("com.google.zxing:core:3.5.4")
     implementation("androidx.activity:activity-compose:1.10.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
