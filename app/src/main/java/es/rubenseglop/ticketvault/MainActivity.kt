@@ -20,7 +20,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -40,11 +39,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import coil.compose.AsyncImage
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -599,9 +598,12 @@ fun TicketVaultApp(
                         items(filtered, key = { it.id }) { ticket ->
                             Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().clickable { selected = ticket }) {
                                 Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    val thumb = remember(ticket.imagePath) { BitmapFactory.decodeFile(ticket.imagePath) }
-                                    if (thumb != null) Image(thumb.asImageBitmap(), null, Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
-                                    else Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) { Icon(Icons.Default.ReceiptLong, null) }
+                                    AsyncImage(
+                                        model = ticket.imagePath,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)),
+                                        contentScale = ContentScale.Crop
+                                    )
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(ticket.merchant.ifBlank { "Ticket sin identificar" }, fontWeight = FontWeight.Bold)
@@ -716,10 +718,12 @@ fun TicketVaultApp(
             title = { Text(ticket.merchant.ifBlank { "Detalle del ticket" }) },
             text = {
                 Column(Modifier.fillMaxWidth()) {
-                    val bitmap = remember(ticket.imagePath) { BitmapFactory.decodeFile(ticket.imagePath) }
-                    if (bitmap != null) Image(bitmap.asImageBitmap(), "Vista previa del ticket",
-                        Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(10.dp)).clickable { imageToView = ticket },
-                        contentScale = ContentScale.Fit)
+                    AsyncImage(
+                        model = ticket.imagePath,
+                        contentDescription = "Vista previa del ticket",
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(10.dp)).clickable { imageToView = ticket },
+                        contentScale = ContentScale.Fit
+                    )
                     Text("Toca la imagen para ampliarla", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(8.dp))
                     Text(DateFormat.getDateTimeInstance().format(Date(ticket.createdAt)))
@@ -782,23 +786,23 @@ fun TicketVaultApp(
     }
 
     imageToView?.let { ticket ->
-        val bitmap = remember(ticket.imagePath) { BitmapFactory.decodeFile(ticket.imagePath) }
         var scale by remember(ticket.id) { mutableFloatStateOf(1f) }
         var offsetX by remember(ticket.id) { mutableFloatStateOf(0f) }
         var offsetY by remember(ticket.id) { mutableFloatStateOf(0f) }
         Dialog(onDismissRequest = { imageToView = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Box(Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.Center) {
-                if (bitmap != null) {
-                    Image(bitmap.asImageBitmap(), "Fotografía ampliable del ticket",
-                        Modifier.fillMaxSize().pointerInput(ticket.id) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                scale = (scale * zoom).coerceIn(1f, 6f)
-                                offsetX += pan.x
-                                offsetY += pan.y
-                            }
-                        }.graphicsLayer(scaleX = scale, scaleY = scale, translationX = offsetX, translationY = offsetY),
-                        contentScale = ContentScale.Fit)
-                }
+                AsyncImage(
+                    model = ticket.imagePath,
+                    contentDescription = "Fotografía ampliable del ticket",
+                    modifier = Modifier.fillMaxSize().pointerInput(ticket.id) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            scale = (scale * zoom).coerceIn(1f, 6f)
+                            offsetX += pan.x
+                            offsetY += pan.y
+                        }
+                    }.graphicsLayer(scaleX = scale, scaleY = scale, translationX = offsetX, translationY = offsetY),
+                    contentScale = ContentScale.Fit
+                )
                 TextButton(onClick = { imageToView = null }, modifier = Modifier.align(Alignment.TopEnd)) { Text("Cerrar", color = Color.White) }
                 Text("Pellizca para ampliar · arrastra para moverte", modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp), color = Color.White)
             }
