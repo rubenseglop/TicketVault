@@ -44,6 +44,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -801,13 +803,16 @@ fun TicketVaultApp(
     }
 
     imageToView?.let { ticket ->
+        val fullImageRequest = remember(ticket.imagePath) {
+            ImageRequest.Builder(context).data(ticket.imagePath).size(Size.ORIGINAL).build()
+        }
         var scale by remember(ticket.id) { mutableFloatStateOf(1f) }
         var offsetX by remember(ticket.id) { mutableFloatStateOf(0f) }
         var offsetY by remember(ticket.id) { mutableFloatStateOf(0f) }
         Dialog(onDismissRequest = { imageToView = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Box(Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.Center) {
                 AsyncImage(
-                    model = ticket.imagePath,
+                    model = fullImageRequest,
                     contentDescription = "Fotografía ampliable del ticket",
                     modifier = Modifier.fillMaxSize().pointerInput(ticket.id) {
                         detectTransformGestures { _, pan, zoom, _ ->
