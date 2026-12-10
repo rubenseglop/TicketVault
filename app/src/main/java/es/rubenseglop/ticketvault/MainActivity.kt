@@ -292,6 +292,7 @@ fun TicketVaultApp(
     onInstallUpdate: (String, (String) -> Unit, (Long, Long) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
+    val importScope = rememberCoroutineScope()
     val store = remember { TicketStore(context) }
     var tickets by remember { mutableStateOf(store.all()) }
     var search by remember { mutableStateOf("") }
@@ -385,15 +386,34 @@ fun TicketVaultApp(
         captureTime = System.currentTimeMillis()
         val id = "ticket_${captureTime}_${System.nanoTime()}"
         val destination = store.imageFile(id)
-        try {
-            val bitmap = context.contentResolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it) }
-                ?: throw IllegalStateException("No se pudo leer la imagen")
-            FileOutputStream(destination).use { output ->
-                if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, output)) {
-                    throw IllegalStateException("No se pudo convertir la imagen")
+        importScope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                try {
+                    val bitmap = context.contentResolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it) }
+                        ?: throw IllegalStateException("No se pudo leer la imagen")
+                    try {
+                        FileOutputStream(destination).use { output ->
+                            if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, output)) {
+                                throw IllegalStateException("No se pudo convertir la imagen")
+                            }
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                    true
+                } catch (_: Exception) {
+                    destination.delete()
+                    false
                 }
             }
-            bitmap.recycle()
+
+            if (!imported) {
+                status = "No se ha podido importar una de las fotografías."
+                val next = galleryQueue.firstOrNull()
+                if (next != null) { galleryQueue = galleryQueue.drop(1); importGalleryImage(next) }
+                return@launch
+            }
+
             pendingFile = destination
             pendingSourceUri = source
             pendingLocation = null
@@ -418,11 +438,6 @@ fun TicketVaultApp(
                     if (!amountEdited) ocrStatus = "No se ha podido leer la imagen. Puedes introducir el importe manualmente."
                 }
                 .addOnCompleteListener { recognizer.close() }
-        } catch (_: Exception) {
-            destination.delete()
-            status = "No se ha podido importar una de las fotografías."
-            val next = galleryQueue.firstOrNull()
-            if (next != null) { galleryQueue = galleryQueue.drop(1); importGalleryImage(next) }
         }
     }
 
