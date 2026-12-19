@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.graphics.Rect
 import android.location.Location
 import android.location.LocationManager
 import com.google.mlkit.vision.common.InputImage
@@ -83,55 +84,194 @@ data class Ticket(
     val notes: String = ""
 )
 
-private fun extractReceiptAmount(rawText: String): String? {
-    val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
-    val amountPattern = Regex("(?<!\\d)(\\d{1,3}(?:[.\\s]\\d{3})*[,.]\\d{2}|\\d+[,.]\\d{2})(?!\\d)")
-    fun normalized(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "").uppercase(Locale.ROOT).replace(Regex("[^A-Z0-9% ]"), " ")
-        .replace(Regex("\\s+"), " ").trim()
+// ---------------------------------------------------------------------------
+// Lectura de tickets (OCR)
+// ---------------------------------------------------------------------------
 
-    // Los importes de estas líneas pertenecen a desgloses, nunca al total de compra.
-    val taxOrAdjustment = listOf(
-        "IVA", "CUOTA", "IMPUESTO", "IMPUESTOS", "BASE IMPONIBLE", "BASE", "SUBTOTAL",
-        "RECARGO", "RETENCION", "IRPF", "DESGLOSE", "DESCUENTO", "AHORRO", "CAMBIO",
-        "DEVOLUCION", "EURO"
-    )
-    fun isTaxLine(line: String): Boolean {
-        val n = normalized(line)
-        return taxOrAdjustment.any { n == it || n.startsWith("$it ") || n.contains(" $it ") } ||
-            Regex("(^| )\\d{1,2} ?%($| )").containsMatchIn(n)
+private data class OcrLine(val text: String, val box: Rect?)
+private data class ReceiptData(val amount: String?, val merchant: String?)
+
+// Comercios conocidos: nombre que se guarda y textos con los que aparece en el ticket.
+// Añade aquí los de tu zona. El orden importa: pon antes los nombres más específicos
+// ("Carrefour Express" antes que "Carrefour"). No hace falta escribir tildes ni signos.
+private val knownMerchants: List<Pair<String, List<String>>> = listOf(
+    "Mercadona" to listOf("MERCADONA"),
+    "Carrefour Express" to listOf("CARREFOUR EXPRESS"),
+    "Carrefour" to listOf("CARREFOUR", "CENTROS COMERCIALES CARREFOUR"),
+    "Lidl" to listOf("LIDL"),
+    "Aldi" to listOf("ALDI"),
+    "Dia" to listOf("DIA", "DIA RETAIL", "DISTRIBUIDORA INTERNACIONAL DE ALIMENTACION"),
+    "Alcampo" to listOf("ALCAMPO"),
+    "Hipercor" to listOf("HIPERCOR"),
+    "El Corte Inglés" to listOf("EL CORTE INGLES"),
+    "Supersol" to listOf("SUPERSOL"),
+    "Covirán" to listOf("COVIRAN"),
+    "Eroski" to listOf("EROSKI"),
+    "Consum" to listOf("CONSUM"),
+    "Family Cash" to listOf("FAMILY CASH"),
+    "Ahorramás" to listOf("AHORRAMAS"),
+    "Makro" to listOf("MAKRO"),
+    "Burger King" to listOf("BURGER KING"),
+    "McDonald's" to listOf("MCDONALDS", "MCDONALD S"),
+    "Telepizza" to listOf("TELEPIZZA"),
+    "Domino's Pizza" to listOf("DOMINOS", "DOMINO S"),
+    "Repsol" to listOf("REPSOL"),
+    "Cepsa" to listOf("CEPSA", "MOEVE"),
+    "BP" to listOf("BP"),
+    "Shell" to listOf("SHELL"),
+    "Galp" to listOf("GALP"),
+    "Leroy Merlin" to listOf("LEROY MERLIN"),
+    "Decathlon" to listOf("DECATHLON"),
+    "IKEA" to listOf("IKEA"),
+    "MediaMarkt" to listOf("MEDIA MARKT", "MEDIAMARKT")
+)
+
+private val receiptAmountPattern = Regex("(?<!\\d)(\\d{1,3}(?:[.\\s]\\d{3})*[,.]\\d{2}|\\d+[,.]\\d{2})(?!\\d)")
+
+private fun receiptNormalized(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+    .replace(Regex("\\p{Mn}+"), "").uppercase(Locale.ROOT).replace(Regex("[^A-Z0-9% ]"), " ")
+    .replace(Regex("\\s+"), " ").trim()
+
+// Los importes de estas líneas pertenecen a desgloses, nunca al total de compra.
+private val receiptTaxWords = listOf(
+    "IVA", "CUOTA", "IMPUESTO", "IMPUESTOS", "BASE IMPONIBLE", "BASE", "SUBTOTAL",
+    "RECARGO", "RETENCION", "IRPF", "DESGLOSE", "DESCUENTO", "AHORRO", "CAMBIO",
+    "DEVOLUCION"
+)
+
+private fun receiptIsTaxLine(line: String): Boolean {
+    val n = receiptNormalized(line)
+    return receiptTaxWords.any { n == it || n.startsWith("$it ") || n.contains(" $it ") } ||
+        Regex("(^| )\\d{1,2} ?%($| )").containsMatchIn(n)
+}
+
+private fun formatReceiptAmount(candidate: String): String {
+    var value = candidate.replace(" ", "")
+    if (value.contains(',') && value.contains('.')) value = value.replace(".", "")
+    value = value.replace('.', ',')
+    return "$value €"
+}
+
+private val receiptStrongLabels = listOf(
+    "TOTAL A PAGAR", "TOTAL A ABONAR", "IMPORTE TOTAL", "TOTAL FACTURA",
+    "TOTAL TICKET", "IMPORTE A PAGAR", "IMPORTE A ABONAR", "A PAGAR", "A ABONAR"
+)
+
+// Líneas de pago con tarjeta: repiten el total y sirven para confirmarlo.
+private val receiptCardLabels = listOf("TARJETA BANCARIA", "TARJETA", "TARJ BANCARIA", "IMPORTE")
+
+// Importes que están en la misma fila que la etiqueta, aunque el OCR los haya
+// devuelto como una línea aparte (típico en columnas: "TOTAL (€)" ... "20,22").
+private fun receiptRowAmounts(label: OcrLine, lines: List<OcrLine>): List<String> {
+    val found = mutableListOf<String>()
+    receiptAmountPattern.findAll(label.text).forEach { found += it.value }
+    val box = label.box ?: return found
+    for (other in lines) {
+        if (other === label) continue
+        val ob = other.box ?: continue
+        val overlap = minOf(box.bottom, ob.bottom) - maxOf(box.top, ob.top)
+        val minHeight = minOf(box.height(), ob.height())
+        if (minHeight <= 0 || overlap * 2 < minHeight) continue
+        if (ob.centerX() < box.centerX()) continue
+        receiptAmountPattern.findAll(other.text).forEach { found += it.value }
     }
-    fun format(candidate: String): String {
-        var value = candidate.replace(" ", "")
-        if (value.contains(',') && value.contains('.')) value = value.replace(".", "")
-        value = value.replace('.', ',')
-        return "$value €"
+    return found
+}
+
+private fun extractReceiptAmount(lines: List<OcrLine>): String? {
+    // Cada importe suma puntos según la etiqueta que lo acompaña; gana el que más suma.
+    val scores = linkedMapOf<String, Int>()
+    fun vote(raw: String, weight: Int) {
+        val key = formatReceiptAmount(raw)
+        scores[key] = (scores[key] ?: 0) + weight
     }
 
-    // Primero, etiquetas inequívocas de importe final. Nunca se toma un importe
-    // de la línea siguiente si esta parece pertenecer a la tabla de impuestos.
-    val strongLabels = listOf(
-        "TOTAL A PAGAR", "TOTAL A ABONAR", "IMPORTE TOTAL", "TOTAL FACTURA",
-        "TOTAL TICKET", "IMPORTE A PAGAR", "IMPORTE A ABONAR", "A PAGAR", "A ABONAR"
-    )
-    for (index in lines.indices) {
-        val n = normalized(lines[index])
-        if (isTaxLine(lines[index]) || strongLabels.none { n.contains(it) }) continue
-        amountPattern.findAll(lines[index]).lastOrNull()?.value?.let { return format(it) }
-        val next = lines.getOrNull(index + 1) ?: continue
-        if (!isTaxLine(next) && normalized(next).matches(Regex("[0-9., ]+"))) {
-            amountPattern.findAll(next).singleOrNull()?.value?.let { return format(it) }
+    for ((index, line) in lines.withIndex()) {
+        if (receiptIsTaxLine(line.text)) continue
+        val n = receiptNormalized(line.text)
+        val strong = receiptStrongLabels.any { n.contains(it) }
+        val total = Regex("(^| )TOTAL($| )").containsMatchIn(n)
+        val card = receiptCardLabels.any { n == it || n.startsWith("$it ") || n.contains(" $it ") }
+        if (!strong && !total && !card) continue
+
+        var amounts = receiptRowAmounts(line, lines)
+        if (amounts.isEmpty()) {
+            // Sin posición fiable: se admite el importe de la línea siguiente si es solo un número.
+            val next = lines.getOrNull(index + 1)
+            if (next != null && !receiptIsTaxLine(next.text) &&
+                receiptNormalized(next.text).matches(Regex("[0-9 ]+"))
+            ) {
+                amounts = receiptAmountPattern.findAll(next.text).map { it.value }.toList()
+            }
+        }
+        if (amounts.isEmpty()) continue
+
+        val distinct = amounts.map { formatReceiptAmount(it) }.distinct()
+        when {
+            // "TOTAL A PAGAR" etc.: el último importe de la fila.
+            strong -> vote(amounts.last(), 4)
+            // "TOTAL" a secas: una fila con varios importes es la tabla de IVA
+            // ("TOTAL  18,49  1,73"), así que solo vale si hay un único importe.
+            total && distinct.size == 1 -> vote(amounts.last(), 3)
+            card && distinct.size == 1 -> vote(amounts.last(), 1)
         }
     }
+    return scores.entries.maxWithOrNull(compareBy { it.value })?.key
+}
 
-    // "TOTAL" a secas es ambiguo: solo se acepta si lleva el importe en la
-    // misma línea. Así no se salta de la etiqueta a una cuota IVA en otra fila.
-    for (line in lines) {
-        val n = normalized(line)
-        if (isTaxLine(line) || !Regex("(^| )TOTAL($| )").containsMatchIn(n)) continue
-        amountPattern.findAll(line).lastOrNull()?.value?.let { return format(it) }
+private fun guessMerchantName(top: List<OcrLine>): String? {
+    val avoid = listOf(
+        "FACTURA", "TICKET", "CALLE", "AVDA", "AVENIDA", "PLAZA", "CARRETERA", "CIF", "NIF",
+        "TEL", "TELEFONO", "WWW", "HTTP", "FECHA", "SIMPLIFICADA", "DUPLICADO", "GRACIAS", "CM DE"
+    )
+    for (line in top) {
+        val n = receiptNormalized(line.text)
+        if (n.count { it in 'A'..'Z' } < 4 || n.any { it.isDigit() }) continue
+        if (avoid.any { " $n ".contains(" $it ") }) continue
+        val cleaned = line.text.trim()
+            .replace(Regex("[,\\s]+S\\.?\\s?[AL]\\.?\\s*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+"), " ")
+            .trim(' ', ',', '.', '-')
+        if (cleaned.length < 3) continue
+        return cleaned.split(" ").joinToString(" ") { word ->
+            word.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase() }
+        }
     }
     return null
+}
+
+private fun detectMerchant(ordered: List<OcrLine>): String? {
+    val normalizedLines = ordered.map { " ${receiptNormalized(it.text)} " }
+    for (pass in 0..1) {
+        // Primero la cabecera del ticket; después, todo el texto (solo nombres largos).
+        val scope = if (pass == 0) normalizedLines.take(14) else normalizedLines
+        for ((name, aliases) in knownMerchants) {
+            for (alias in aliases) {
+                val a = receiptNormalized(alias)
+                if (pass == 1 && a.length < 5) continue
+                if (scope.any { it.contains(" $a ") }) return name
+            }
+        }
+    }
+    return guessMerchantName(ordered.take(6))
+}
+
+private fun readReceipt(result: com.google.mlkit.vision.text.Text): ReceiptData {
+    val lines = result.textBlocks.flatMap { it.lines }
+        .map { OcrLine(it.text.trim(), it.boundingBox) }
+        .filter { it.text.isNotBlank() }
+        .ifEmpty { result.text.lines().map { OcrLine(it.trim(), null) }.filter { it.text.isNotBlank() } }
+    val ordered = lines.sortedBy { it.box?.top ?: Int.MAX_VALUE }
+    return ReceiptData(amount = extractReceiptAmount(lines), merchant = detectMerchant(ordered))
+}
+
+private fun receiptStatus(receipt: ReceiptData): String = when {
+    receipt.amount != null && receipt.merchant != null ->
+        "Comercio e importe detectados automáticamente. Comprueba que sean correctos."
+    receipt.amount != null -> "Importe detectado automáticamente. Comprueba que sea correcto."
+    receipt.merchant != null ->
+        "Comercio detectado. No he encontrado un TOTAL claro: puedes introducir el importe manualmente."
+    else -> "No he podido leer el comercio ni el total. Puedes introducirlos manualmente."
 }
 
 class TicketStore(private val context: Context) {
@@ -428,12 +568,13 @@ fun TicketVaultApp(
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             recognizer.process(InputImage.fromFilePath(context, Uri.fromFile(destination)))
                 .addOnSuccessListener { result ->
-                    val detected = extractReceiptAmount(result.text)
+                    val receipt = readReceipt(result)
+                    val detectedMerchant = receipt.merchant
+                    if (merchant.isBlank() && detectedMerchant != null) merchant = detectedMerchant
                     if (!amountEdited) {
-                        if (detected != null) {
-                            amount = detected
-                            ocrStatus = "Importe detectado automáticamente. Comprueba que sea correcto."
-                        } else ocrStatus = "No he encontrado un TOTAL claro. Puedes introducirlo manualmente."
+                        val detectedAmount = receipt.amount
+                        if (detectedAmount != null) amount = detectedAmount
+                        ocrStatus = receiptStatus(receipt)
                     }
                 }
                 .addOnFailureListener {
@@ -472,14 +613,13 @@ fun TicketVaultApp(
                 val image = InputImage.fromFilePath(context, Uri.fromFile(pendingFile!!))
                 recognizer.process(image)
                     .addOnSuccessListener { result ->
-                        val detected = extractReceiptAmount(result.text)
+                        val receipt = readReceipt(result)
+                        val detectedMerchant = receipt.merchant
+                        if (merchant.isBlank() && detectedMerchant != null) merchant = detectedMerchant
                         if (!amountEdited) {
-                            if (detected != null) {
-                                amount = detected
-                                ocrStatus = "Importe detectado automáticamente. Comprueba que sea correcto."
-                            } else {
-                                ocrStatus = "No he encontrado un TOTAL claro. Puedes introducir el importe manualmente."
-                            }
+                            val detectedAmount = receipt.amount
+                            if (detectedAmount != null) amount = detectedAmount
+                            ocrStatus = receiptStatus(receipt)
                         }
                     }
                     .addOnFailureListener {
