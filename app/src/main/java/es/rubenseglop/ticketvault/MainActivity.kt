@@ -274,6 +274,75 @@ private fun receiptStatus(receipt: ReceiptData): String = when {
     else -> "No he podido leer el comercio ni el total. Puedes introducirlos manualmente."
 }
 
+// Las fotos de tickets no necesitan la resolución completa del sensor: con el lado
+// largo a 1600 px el texto sigue siendo legible para el OCR y cada foto ocupa unos
+// cientos de KB en lugar de varios MB.
+private const val MAX_RECEIPT_SIDE = 1600
+private const val RECEIPT_JPEG_QUALITY = 75
+
+private fun decodeReceiptBitmap(open: () -> java.io.InputStream?): android.graphics.Bitmap {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    open()?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalStateException("No se pudo leer la imagen")
+
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_RECEIPT_SIDE) sample *= 2
+    val decoded = open()?.use {
+        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+    } ?: throw IllegalStateException("No se pudo leer la imagen")
+
+    val orientation = try {
+        open()?.use {
+            android.media.ExifInterface(it).getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION,
+                android.media.ExifInterface.ORIENTATION_NORMAL
+            )
+        } ?: android.media.ExifInterface.ORIENTATION_NORMAL
+    } catch (_: Exception) {
+        android.media.ExifInterface.ORIENTATION_NORMAL
+    }
+
+    val matrix = android.graphics.Matrix()
+    when (orientation) {
+        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+        android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+    }
+    val longest = maxOf(decoded.width, decoded.height)
+    if (longest > MAX_RECEIPT_SIDE) {
+        val scale = MAX_RECEIPT_SIDE.toFloat() / longest
+        matrix.postScale(scale, scale)
+    }
+    if (matrix.isIdentity) return decoded
+    val result = android.graphics.Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+    if (result !== decoded) decoded.recycle()
+    return result
+}
+
+// Decodifica la imagen, corrige la orientación, la reduce y la guarda como JPEG en
+// `destination` (puede ser el mismo fichero de origen). Si algo falla, no toca el destino.
+private fun saveShrunkReceipt(destination: File, open: () -> java.io.InputStream?) {
+    val bitmap = decodeReceiptBitmap(open)
+    val temp = File(destination.parentFile, destination.name + ".tmp")
+    try {
+        FileOutputStream(temp).use { output ->
+            if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, RECEIPT_JPEG_QUALITY, output)) {
+                throw IllegalStateException("No se pudo convertir la imagen")
+            }
+        }
+        if (!temp.renameTo(destination)) {
+            temp.copyTo(destination, overwrite = true)
+        }
+    } finally {
+        bitmap.recycle()
+        temp.delete()
+    }
+}
+
 class TicketStore(private val context: Context) {
     private val folder = File(context.filesDir, "receipts").apply { mkdirs() }
     private val index = File(context.filesDir, "tickets.json")
@@ -531,17 +600,7 @@ fun TicketVaultApp(
         importScope.launch {
             val imported = withContext(Dispatchers.IO) {
                 try {
-                    val bitmap = context.contentResolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it) }
-                        ?: throw IllegalStateException("No se pudo leer la imagen")
-                    try {
-                        FileOutputStream(destination).use { output ->
-                            if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, output)) {
-                                throw IllegalStateException("No se pudo convertir la imagen")
-                            }
-                        }
-                    } finally {
-                        bitmap.recycle()
-                    }
+                    saveShrunkReceipt(destination) { context.contentResolver.openInputStream(source) }
                     true
                 } catch (_: Exception) {
                     destination.delete()
@@ -601,6 +660,12 @@ fun TicketVaultApp(
 
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         if (success && pendingFile?.exists() == true && pendingFile!!.length() > 0) {
+            val captured = pendingFile!!
+            importScope.launch {
+                // Reduce la foto de la cámara antes del OCR; si falla se conserva la original.
+                withContext(Dispatchers.IO) {
+                    try { saveShrunkReceipt(captured) { captured.inputStream() } } catch (_: Exception) { }
+                }
             pendingLocation = captureLocation()
             merchant = ""
             amount = ""
@@ -628,6 +693,7 @@ fun TicketVaultApp(
                     .addOnCompleteListener { recognizer.close() }
             } catch (_: Exception) {
                 ocrStatus = "No se ha podido procesar la imagen. Puedes introducir el importe manualmente."
+            }
             }
         } else {
             pendingFile?.delete()

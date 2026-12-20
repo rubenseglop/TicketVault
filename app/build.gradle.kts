@@ -25,8 +25,8 @@ namespace = "es.rubenseglop.ticketvault"
         applicationId = "es.rubenseglop.ticketvault"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.3.4"
+        versionCode = 10
+        versionName = "1.3.5"
     }
 
     signingConfigs {
